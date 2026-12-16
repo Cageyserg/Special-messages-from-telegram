@@ -5,7 +5,13 @@ export const HEADER = 'Пришло анонимное сообщение от �
 export const FOOTER = 'И помните: мы заботимся о вас';
 
 // Ограничение Bot API на длину текста сообщения.
-export const MAX_TEXT_LENGTH = 4096;
+export const BOT_API_MAX_MESSAGE_LENGTH = 4096;
+
+// Длина пользовательского текста, при которой собранное сообщение не превышает лимит:
+// 4096 − 43 (шапка) − 28 (подвал) − 2 переноса строки = 4023, берём 4022 с одним символом
+// запаса. При лимите 4096 текст этой длины уже сам по себе даёт собранное сообщение больше
+// 4096 символов, и отправка падала с ERROR_SEND_FAILED.
+export const MAX_TEXT_LENGTH = 4022;
 
 // Bot API (parse_mode=HTML) требует экранировать &, <, > и ".
 // Экранирование снимает возможность HTML/Markdown-инъекции в канал.
@@ -30,7 +36,10 @@ export function clampText(text, limit = MAX_TEXT_LENGTH) {
 // (Telegram считает offset/length по декодированному тексту, поэтому длины считаются
 // по исходному тексту, а не по экранированному).
 export function formatForwardedMessage(text) {
-  const plain = String(text);
+  // Обрезка до MAX_TEXT_LENGTH гарантирует, что собранное сообщение (шапка + цитата + подвал)
+  // укладывается в 4096 символов. Обрезка делается до экранирования, чтобы не разрезать
+  // HTML-сущность (&amp;, &lt;, ...) посередине.
+  const plain = clampText(text, MAX_TEXT_LENGTH);
   const html = `${HEADER}\n<blockquote>${escapeHtml(plain)}</blockquote>\n${FOOTER}`;
 
   return {

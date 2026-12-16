@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createMessageHandler, ERROR_NO_CHANNEL, ERROR_NOT_TEXT, ERROR_SEND_FAILED } from '../src/handler.js';
-import { FOOTER, HEADER } from '../src/format.js';
+import { BOT_API_MAX_MESSAGE_LENGTH, FOOTER, HEADER, MAX_TEXT_LENGTH } from '../src/format.js';
 
 function mockDeps({ channelUsername = 'my_channel', sendError = null } = {}) {
   const upserts = [];
@@ -104,5 +104,9 @@ test('длинный текст обрезается до лимита Bot API �
   await deps.handle({ chatId: 100, from: FROM, text: long, reply: deps.reply });
 
   const sentText = deps.sent[0].text;
-  assert.equal(sentText, `${HEADER}\n<blockquote>${'б'.repeat(4096)}</blockquote>\n${FOOTER}`);
+  assert.equal(sentText, `${HEADER}\n<blockquote>${'б'.repeat(MAX_TEXT_LENGTH)}</blockquote>\n${FOOTER}`);
+  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 + 1 + 28 = 4095 символов.
+  const parsedLength = sentText.replace('<blockquote>', '').replace('</blockquote>', '').length;
+  assert.equal(parsedLength, HEADER.length + 1 + MAX_TEXT_LENGTH + 1 + FOOTER.length);
+  assert.ok(parsedLength <= BOT_API_MAX_MESSAGE_LENGTH);
 });

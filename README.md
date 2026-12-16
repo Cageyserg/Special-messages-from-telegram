@@ -97,7 +97,7 @@ npm test
 | `src/format.js` | шаблон сообщения, экранирование HTML, Blockquote entity |
 | `src/handler.js` | обработка текста: upsert пользователя, отправка в канал |
 | `src/channel.js` | чтение имени канала из документа MongoDB |
-| `src/users.js` | upsert пользователя (`id`, `username`, `first_seen`, `last_seen`, `message_count`) |
+| `src/users.js` | upsert пользователя (`telegram_id`, `username`, `first_seen`, `last_seen`, `message_count`) |
 | `src/http.js` | keep-alive сервер для UptimeRobot |
 | `src/env.js` | чтение `.env` и обязательных переменных |
 | `scripts/set-channel.js` | вставка/обновление документа канала |

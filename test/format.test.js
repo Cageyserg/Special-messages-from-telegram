@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FOOTER, HEADER, MAX_TEXT_LENGTH, clampText, escapeHtml, formatForwardedMessage } from '../src/format.js';
+import { BOT_API_MAX_MESSAGE_LENGTH, FOOTER, HEADER, MAX_TEXT_LENGTH, clampText, escapeHtml, formatForwardedMessage } from '../src/format.js';
 
 // Шаблон из контракта — проверяется буквально, без производных от реализации.
 const TEMPLATE =
@@ -70,9 +70,31 @@ test('переносы строк пользователя сохраняютс�
   assert.equal(message.entities[0].length, userText.length);
 });
 
-test('длинные тексты обрезаются до лимита Bot API', () => {
+test('длинные тексты обрезаются, чтобы сообщение не превышало лимит Bot API', () => {
+  assert.equal(BOT_API_MAX_MESSAGE_LENGTH, 4096);
+  assert.equal(MAX_TEXT_LENGTH, 4022);
+
   const long = 'а'.repeat(MAX_TEXT_LENGTH + 10);
   assert.equal(clampText(long).length, MAX_TEXT_LENGTH);
   assert.equal(clampText(long).startsWith('а'.repeat(MAX_TEXT_LENGTH)), true);
   assert.equal(clampText('короткий'), 'короткий');
+
+  // Текст пользователя обрезается внутри format, поэтому entity соответствует отправленному тексту.
+  const message = formatForwardedMessage(long);
+  assert.equal(message.entities[0].length, MAX_TEXT_LENGTH);
+
+  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 + 1 + 28 = 4095 символов.
+  assert.equal(decodeHtml(message.text).length, HEADER.length + 1 + MAX_TEXT_LENGTH + 1 + FOOTER.length);
+  assert.ok(decodeHtml(message.text).length <= BOT_API_MAX_MESSAGE_LENGTH);
+  assert.equal(decodeHtml(message.text), `${HEADER}\n${'а'.repeat(MAX_TEXT_LENGTH)}\n${FOOTER}`);
+});
+
+test('обрезка не режет HTML-сущности: она выполняется до экранирования', () => {
+  const long = '&'.repeat(MAX_TEXT_LENGTH + 50);
+  const message = formatForwardedMessage(long);
+
+  assert.equal(message.entities[0].length, MAX_TEXT_LENGTH);
+  assert.equal(message.text.includes('&amp;'.repeat(MAX_TEXT_LENGTH)), true);
+  // Разобранный текст остаётся в пределах лимита.
+  assert.ok(decodeHtml(message.text).length <= BOT_API_MAX_MESSAGE_LENGTH);
 });
