@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BOT_API_MAX_MESSAGE_LENGTH, FOOTER, HEADER, MAX_TEXT_LENGTH, clampText, escapeHtml, formatForwardedMessage } from '../src/format.js';
+import { BOT_API_MAX_MESSAGE_LENGTH, HEADER, MAX_TEXT_LENGTH, clampText, escapeHtml, formatForwardedMessage } from '../src/format.js';
 
 // Шаблон из контракта — проверяется буквально, без производных от реализации.
 const TEMPLATE =
-  'Пришло анонимное сообщение от вашего фаната\n<blockquote>{escaped}</blockquote>\nИ помните: мы заботимся о вас';
+  'Пришло анонимное сообщение от вашего фаната\n<blockquote>{escaped}</blockquote>';
 
 // Так Telegram видит текст после разбора HTML: лимит считается по декодированному тексту.
 function decodeHtml(html) {
@@ -24,8 +24,6 @@ test('точный шаблон сообщения', () => {
 
   assert.equal(message, TEMPLATE.replace('{escaped}', escapeHtml(userText)));
   assert.equal(HEADER, 'Пришло анонимное сообщение от вашего фаната');
-  assert.equal(FOOTER, 'И помните: мы заботимся о вас');
-  assert.equal(FOOTER.length, 29);
 });
 
 test('format возвращает HTML-строку: цитату делает тег, entity-поверхности нет (f2)', () => {
@@ -33,8 +31,8 @@ test('format возвращает HTML-строку: цитату делает �
   const message = formatForwardedMessage(userText);
 
   assert.equal(typeof message, 'string');
-  assert.equal(message, `${HEADER}\n<blockquote>a &amp; b &lt;c&gt; &quot;d&quot;</blockquote>\n${FOOTER}`);
-  assert.equal(decodeHtml(message), `${HEADER}\n${userText}\n${FOOTER}`);
+  assert.equal(message, `${HEADER}\n<blockquote>a &amp; b &lt;c&gt; &quot;d&quot;</blockquote>`);
+  assert.equal(decodeHtml(message), `${HEADER}\n${userText}`);
 });
 
 test('HTML-экранирование: пользовательский текст не становится разметкой', () => {
@@ -51,20 +49,20 @@ test('Markdown-инъекция невозможна: синтаксис ост�
 
   // При parse_mode=HTML символы Markdown не имеют смысла, а экранирование ничего не меняет.
   assert.equal(escapeHtml(userText), userText);
-  assert.equal(decodeHtml(message), `${HEADER}\n${userText}\n${FOOTER}`);
+  assert.equal(decodeHtml(message), `${HEADER}\n${userText}`);
 });
 
 test('переносы строк пользователя сохраняются внутри цитаты', () => {
   const userText = 'первая строка\nвторая строка';
   assert.equal(
     formatForwardedMessage(userText),
-    `${HEADER}\n<blockquote>первая строка\nвторая строка</blockquote>\n${FOOTER}`,
+    `${HEADER}\n<blockquote>первая строка\nвторая строка</blockquote>`,
   );
 });
 
 test('длинные тексты обрезаются, чтобы сообщение не превышало лимит Bot API', () => {
   assert.equal(BOT_API_MAX_MESSAGE_LENGTH, 4096);
-  // 4096 − 43 (шапка) − 29 (подвал) − 2 переноса строки = 4022 — точная граница.
+  // Консервативный лимит 4022; точная граница без подвала — 4096 − 43 (шапка) − 1 перенос = 4052.
   assert.equal(MAX_TEXT_LENGTH, 4022);
 
   const long = 'а'.repeat(MAX_TEXT_LENGTH + 10);
@@ -73,11 +71,11 @@ test('длинные тексты обрезаются, чтобы сообще�
   assert.equal(clampText('короткий'), 'короткий');
 
   const message = formatForwardedMessage(long);
-  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 + 1 + 29 = 4096 символов.
+  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 = 4066 символов ≤ 4096.
   const decoded = decodeHtml(message);
-  assert.equal(decoded, `${HEADER}\n${'а'.repeat(MAX_TEXT_LENGTH)}\n${FOOTER}`);
-  assert.equal(decoded.length, HEADER.length + 1 + MAX_TEXT_LENGTH + 1 + FOOTER.length);
-  assert.equal(decoded.length, BOT_API_MAX_MESSAGE_LENGTH);
+  assert.equal(decoded, `${HEADER}\n${'а'.repeat(MAX_TEXT_LENGTH)}`);
+  assert.equal(decoded.length, HEADER.length + 1 + MAX_TEXT_LENGTH);
+  assert.ok(decoded.length <= BOT_API_MAX_MESSAGE_LENGTH);
 });
 
 test('обрезка не режет HTML-сущности: она выполняется до экранирования', () => {

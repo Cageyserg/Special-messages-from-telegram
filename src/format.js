@@ -2,14 +2,14 @@
 // Шаблон зафиксирован контрактом и проверяется тестами — менять его можно только вместе с тестами.
 
 export const HEADER = 'Пришло анонимное сообщение от вашего фаната';
-export const FOOTER = 'И помните: мы заботимся о вас';
 
 // Ограничение Bot API на длину текста сообщения.
 export const BOT_API_MAX_MESSAGE_LENGTH = 4096;
 
-// Максимальная длина пользовательского текста: 4096 − 43 (шапка) − 29 (подвал)
-// − 2 переноса строки = 4022. Это точная граница: лимит Bot API считается по тексту после
-// разбора HTML, теги в него не входят, поэтому при 4022 разобранный текст ровно 4096 символов.
+// Максимальная длина пользовательского текста. Точная граница без подвала:
+// 4096 − 43 (шапка) − 1 перенос строки = 4052. Оставлено консервативное 4022,
+// чтобы поведение обрезки не менялось. Лимит Bot API считается по тексту после
+// разбора HTML, теги в него не входят.
 export const MAX_TEXT_LENGTH = 4022;
 
 // Bot API (parse_mode=HTML) требует экранировать &, <, > и ".
@@ -38,5 +38,5 @@ export function clampText(text, limit = MAX_TEXT_LENGTH) {
 // ни суррогатная пара.
 export function formatForwardedMessage(text) {
   const plain = clampText(text, MAX_TEXT_LENGTH);
-  return `${HEADER}\n<blockquote>${escapeHtml(plain)}</blockquote>\n${FOOTER}`;
+  return `${HEADER}\n<blockquote>${escapeHtml(plain)}</blockquote>`;
 }
