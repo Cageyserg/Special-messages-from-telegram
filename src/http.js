@@ -17,11 +17,23 @@ export function createKeepAliveHandler() {
   };
 }
 
-export function startKeepAliveServer(port = Number(process.env.PORT) || 3000, log = console.log) {
+export function startKeepAliveServer(port = Number(process.env.PORT) || 3000, log = console.log, exit = process.exit) {
   const server = http.createServer(createKeepAliveHandler());
 
   server.listen(port, () => log(`HTTP keep-alive слушает порт ${port}`));
-  server.on('error', (err) => log(`HTTP keep-alive: ${err.message}`));
+  // Ошибка сервера (порт занят, права на прослушивание) — процесс завершается с кодом 1,
+  // иначе Render считает сервис живым, но без HTTP. `exit` инжектируется для тестов.
+  server.on('error', (err) => {
+    log(`HTTP keep-alive: ${err.message}`);
+    exit(1);
+  });
 
   return server;
+}
+
+// server.close как promise, чтобы остановка ждала фактического закрытия соединений.
+export function closeKeepAliveServer(server) {
+  return new Promise((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
 }

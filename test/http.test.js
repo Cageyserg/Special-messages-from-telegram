@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 
-import { createKeepAliveHandler, startKeepAliveServer } from '../src/http.js';
+import { closeKeepAliveServer, createKeepAliveHandler, startKeepAliveServer } from '../src/http.js';
 
 function mockRes() {
   return {
@@ -88,8 +88,35 @@ test('без аргументов сервер слушает PORT', async () =>
     await once(server, 'listening');
     assert.equal(server.address().port, 40017);
   } finally {
-    server.close();
+    await closeKeepAliveServer(server);
     if (previous === undefined) delete process.env.PORT;
     else process.env.PORT = previous;
   }
+});
+
+test('ошибка порта завершает процесс кодом 1 — Render перезапустит сервис (f6)', async () => {
+  const first = startKeepAliveServer(0, () => {});
+  await once(first, 'listening');
+  const port = first.address().port;
+
+  const log = [];
+  const exits = [];
+  const second = startKeepAliveServer(port, (msg) => log.push(msg), (code) => exits.push(code));
+  await once(second, 'error');
+
+  assert.deepEqual(exits, [1]);
+  assert.match(log[0], /HTTP keep-alive/);
+
+  await closeKeepAliveServer(first);
+});
+
+test('close ожидает фактического закрытия сервера (f6)', async () => {
+  const server = startKeepAliveServer(0, () => {});
+  await once(server, 'listening');
+
+  await closeKeepAliveServer(server);
+  assert.equal(server.listening, false);
+
+  // Повторное закрытие сообщает об этом ошибкой — остановка перехватывает её и не падает.
+  await assert.rejects(() => closeKeepAliveServer(server), /not running/i);
 });

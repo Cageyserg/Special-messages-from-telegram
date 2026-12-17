@@ -1,29 +1,18 @@
-// Канал определяется ТОЛЬКО документом в MongoDB.
-// Регистрационных и настроечных команд у бота нет — канал записывает scripts/set-channel.js.
+// Канал определяется ТОЛЬКО переменной окружения CHANNEL_USERNAME — базы данных нет.
+// Регистрационных и настроечных команд у бота тоже нет: имя канала задаётся в .env
+// или в переменных окружения Render.
 
-export const CHANNEL_COLLECTION = 'channel';
+// Публичное имя канала по правилам Telegram: 5–32 символа, латиница, цифры и подчёркивание.
+export const CHANNEL_NAME_PATTERN = /^[A-Za-z0-9_]{5,32}$/;
 
-export function normalizeUsername(raw) {
+export function normalizeChannelName(raw) {
   const name = String(raw ?? '').trim().replace(/^@+/, '');
   return name ? name.toLowerCase() : null;
 }
 
-// Чтение канала. Никаких записей отсюда не производится.
-export async function getChannelUsername(collection) {
-  const doc = await collection.findOne({});
-  return normalizeUsername(doc?.username);
-}
-
-// Used only by scripts/set-channel.js.
-export async function setChannelUsername(collection, raw, now = new Date()) {
-  const username = normalizeUsername(raw);
-  if (!username) return null;
-
-  await collection.updateOne(
-    { username },
-    { $set: { username }, $setOnInsert: { created_at: now } },
-    { upsert: true },
-  );
-
-  return username;
+// Имя канала из CHANNEL_USERNAME: без '@' и в нижнем регистре. Некорректное имя
+// (не подходит под формат Telegram) — null, бот на нём не работает.
+export function resolveChannelName(env = process.env) {
+  const name = normalizeChannelName(env.CHANNEL_USERNAME);
+  return name && CHANNEL_NAME_PATTERN.test(name) ? name : null;
 }

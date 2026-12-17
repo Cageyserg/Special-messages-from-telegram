@@ -10,5 +10,5 @@ services:
         value: 22.20.0
       - key: BOT_TOKEN
         sync: false
-      - key: MONGODB_URI
+      - key: CHANNEL_USERNAME
         sync: false

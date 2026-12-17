@@ -1,11 +1,9 @@
 import { Bot, GrammyError, HttpError } from 'grammy';
-import { MongoClient } from 'mongodb';
 
 import { loadDotEnv, requiredEnv } from './env.js';
-import { startKeepAliveServer } from './http.js';
+import { startKeepAliveServer, closeKeepAliveServer } from './http.js';
 import { createMessageHandler } from './handler.js';
-import { CHANNEL_COLLECTION, getChannelUsername } from './channel.js';
-import { USERS_COLLECTION } from './users.js';
+import { resolveChannelName } from './channel.js';
 
 loadDotEnv();
 
@@ -13,34 +11,29 @@ let server = null;
 
 async function main() {
   const token = requiredEnv('BOT_TOKEN');
-  const mongoUri = requiredEnv('MONGODB_URI');
+  const channel = resolveChannelName();
+  if (!channel) {
+    throw new Error('Переменная окружения CHANNEL_USERNAME не задана или имя канала некорректно (см. .env.example).');
+  }
   const port = Number(process.env.PORT) || 3000;
 
-  // Сначала HTTP keep-alive: UptimeRobot отвечает даже пока MongoDB недоступна.
+  // HTTP keep-alive поднимается до старта опроса: UptimeRobot получает 200, пока бот
+  // только начинает long polling.
   server = startKeepAliveServer(port);
-
-  const client = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 10000 });
-  await client.connect();
-
-  // Имя базы берётся из MONGODB_URI; если его нет в URI, MongoDB использует test.
-  const db = client.db();
-  const users = db.collection(USERS_COLLECTION);
-  const channelCollection = db.collection(CHANNEL_COLLECTION);
 
   const bot = new Bot(token);
 
   const handle = createMessageHandler({
-    users,
-    channel: () => getChannelUsername(channelCollection),
+    channel,
     send: (chatId, text, options) => bot.api.sendMessage(chatId, text, options),
   });
 
   // Только обычные сообщения: channel_post (публикации канала, который бот админит)
-  // пересылать нельзя — бот начал бы пересылать сам себе.
+  // пересылать нельзя — бот начал бы пересылать сам себе. Обработчик принимает личку (t1#4),
+  // групповые сообщения он игнорирует, поэтому chatType передаётся как тип чата апдейта.
   bot.on('message', (ctx) =>
     handle({
-      chatId: ctx.chat?.id,
-      from: ctx.from,
+      chatType: ctx.chat?.type,
       text: ctx.message?.text,
       reply: (text) => ctx.reply(text),
     }),
@@ -51,12 +44,7 @@ async function main() {
     console.error(`Ошибка обработки апдейта #${err.ctx?.updateId}: ${reason}`);
   });
 
-  const channelName = await getChannelUsername(channelCollection);
-  console.log(
-    channelName
-      ? `Канал: @${channelName}`
-      : 'Канал не настроен — сообщения будут отклоняться. Задайте его через scripts/set-channel.js.',
-  );
+  console.log(`Канал: @${channel}`);
 
   async function shutdown(signal) {
     console.log(`Получен ${signal}, останавливаю бота.`);
@@ -65,8 +53,7 @@ async function main() {
     } catch (err) {
       console.error(`Не удалось остановить бота: ${err?.message ?? err}`);
     }
-    server.close();
-    await client.close().catch((err) => console.error(`Не удалось закрыть MongoDB: ${err?.message ?? err}`));
+    await closeKeepAliveServer(server).catch((err) => console.error(`Не удалось закрыть HTTP: ${err?.message ?? err}`));
     process.exit(0);
   }
 
@@ -79,6 +66,6 @@ async function main() {
 
 main().catch(async (err) => {
   console.error(`Бот не запущен: ${err?.message ?? err}`);
-  if (server) server.close();
+  if (server) await closeKeepAliveServer(server).catch(() => {});
   process.exit(1);
 });

@@ -7,7 +7,7 @@ import { BOT_API_MAX_MESSAGE_LENGTH, FOOTER, HEADER, MAX_TEXT_LENGTH, clampText,
 const TEMPLATE =
   'Пришло анонимное сообщение от вашего фаната\n<blockquote>{escaped}</blockquote>\nИ помните: мы заботимся о вас';
 
-// Так Telegram видит текст после разбора HTML: entity-offsets считаются по декодированному тексту.
+// Так Telegram видит текст после разбора HTML: лимит считается по декодированному тексту.
 function decodeHtml(html) {
   return html
     .replace('<blockquote>', '')
@@ -22,30 +22,27 @@ test('точный шаблон сообщения', () => {
   const userText = 'привет, это анонимно';
   const message = formatForwardedMessage(userText);
 
-  assert.equal(message.text, TEMPLATE.replace('{escaped}', escapeHtml(userText)));
-  assert.equal(message.parse_mode, 'HTML');
+  assert.equal(message, TEMPLATE.replace('{escaped}', escapeHtml(userText)));
   assert.equal(HEADER, 'Пришло анонимное сообщение от вашего фаната');
   assert.equal(FOOTER, 'И помните: мы заботимся о вас');
+  assert.equal(FOOTER.length, 29);
 });
 
-test('Blockquote entity покрывает текст пользователя', () => {
+test('format возвращает HTML-строку: цитату делает тег, entity-поверхности нет (f2)', () => {
   const userText = 'a & b <c> "d"';
   const message = formatForwardedMessage(userText);
 
-  assert.deepEqual(message.entities, [{ type: 'blockquote', offset: HEADER.length + 1, length: userText.length }]);
-
-  // Entity ссылается на декодированный текст, а не на HTML-теги.
-  const decoded = decodeHtml(message.text);
-  const quoted = decoded.slice(message.entities[0].offset, message.entities[0].offset + message.entities[0].length);
-  assert.equal(quoted, userText);
+  assert.equal(typeof message, 'string');
+  assert.equal(message, `${HEADER}\n<blockquote>a &amp; b &lt;c&gt; &quot;d&quot;</blockquote>\n${FOOTER}`);
+  assert.equal(decodeHtml(message), `${HEADER}\n${userText}\n${FOOTER}`);
 });
 
 test('HTML-экранирование: пользовательский текст не становится разметкой', () => {
   assert.equal(escapeHtml('& < > "'), '&amp; &lt; &gt; &quot;');
 
   const message = formatForwardedMessage('<script>alert(1)</script>');
-  assert.ok(message.text.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.ok(!message.text.includes('<script>'), 'сырой HTML-тег не должен попасть в разметку');
+  assert.ok(message.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(!message.includes('<script>'), 'сырой HTML-тег не должен попасть в разметку');
 });
 
 test('Markdown-инъекция невозможна: синтаксис остаётся обычным текстом', () => {
@@ -54,47 +51,59 @@ test('Markdown-инъекция невозможна: синтаксис ост�
 
   // При parse_mode=HTML символы Markdown не имеют смысла, а экранирование ничего не меняет.
   assert.equal(escapeHtml(userText), userText);
-  assert.equal(message.entities.length, 1);
-  assert.equal(message.entities[0].type, 'blockquote');
-  assert.equal(decodeHtml(message.text).includes(userText), true);
+  assert.equal(decodeHtml(message), `${HEADER}\n${userText}\n${FOOTER}`);
 });
 
 test('переносы строк пользователя сохраняются внутри цитаты', () => {
   const userText = 'первая строка\nвторая строка';
-  const message = formatForwardedMessage(userText);
-
   assert.equal(
-    message.text,
+    formatForwardedMessage(userText),
     `${HEADER}\n<blockquote>первая строка\nвторая строка</blockquote>\n${FOOTER}`,
   );
-  assert.equal(message.entities[0].length, userText.length);
 });
 
 test('длинные тексты обрезаются, чтобы сообщение не превышало лимит Bot API', () => {
   assert.equal(BOT_API_MAX_MESSAGE_LENGTH, 4096);
+  // 4096 − 43 (шапка) − 29 (подвал) − 2 переноса строки = 4022 — точная граница.
   assert.equal(MAX_TEXT_LENGTH, 4022);
 
   const long = 'а'.repeat(MAX_TEXT_LENGTH + 10);
   assert.equal(clampText(long).length, MAX_TEXT_LENGTH);
-  assert.equal(clampText(long).startsWith('а'.repeat(MAX_TEXT_LENGTH)), true);
+  assert.equal(clampText(long), 'а'.repeat(MAX_TEXT_LENGTH));
   assert.equal(clampText('короткий'), 'короткий');
 
-  // Текст пользователя обрезается внутри format, поэтому entity соответствует отправленному тексту.
   const message = formatForwardedMessage(long);
-  assert.equal(message.entities[0].length, MAX_TEXT_LENGTH);
-
-  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 + 1 + 28 = 4095 символов.
-  assert.equal(decodeHtml(message.text).length, HEADER.length + 1 + MAX_TEXT_LENGTH + 1 + FOOTER.length);
-  assert.ok(decodeHtml(message.text).length <= BOT_API_MAX_MESSAGE_LENGTH);
-  assert.equal(decodeHtml(message.text), `${HEADER}\n${'а'.repeat(MAX_TEXT_LENGTH)}\n${FOOTER}`);
+  // Лимит Bot API считается по разобранному тексту: 43 + 1 + 4022 + 1 + 29 = 4096 символов.
+  const decoded = decodeHtml(message);
+  assert.equal(decoded, `${HEADER}\n${'а'.repeat(MAX_TEXT_LENGTH)}\n${FOOTER}`);
+  assert.equal(decoded.length, HEADER.length + 1 + MAX_TEXT_LENGTH + 1 + FOOTER.length);
+  assert.equal(decoded.length, BOT_API_MAX_MESSAGE_LENGTH);
 });
 
 test('обрезка не режет HTML-сущности: она выполняется до экранирования', () => {
   const long = '&'.repeat(MAX_TEXT_LENGTH + 50);
   const message = formatForwardedMessage(long);
 
-  assert.equal(message.entities[0].length, MAX_TEXT_LENGTH);
-  assert.equal(message.text.includes('&amp;'.repeat(MAX_TEXT_LENGTH)), true);
-  // Разобранный текст остаётся в пределах лимита.
-  assert.ok(decodeHtml(message.text).length <= BOT_API_MAX_MESSAGE_LENGTH);
+  assert.ok(message.includes('&amp;'.repeat(MAX_TEXT_LENGTH)));
+  assert.ok(decodeHtml(message).length <= BOT_API_MAX_MESSAGE_LENGTH);
+});
+
+test('обрезка считает текст по кодпоинтам и не режет суррогатную пару (f5)', () => {
+  const emoji = '😀'; // один кодпоинт, две единицы UTF-16
+
+  // Обычный UTF-16-срез на этой строке оставил бы одиночный суррогат на конце.
+  const onlyEmoji = emoji.repeat(MAX_TEXT_LENGTH + 10);
+  const clamped = clampText(onlyEmoji);
+  assert.equal(Array.from(clamped).length, MAX_TEXT_LENGTH);
+  assert.equal(clamped, emoji.repeat(MAX_TEXT_LENGTH));
+  assert.equal(Array.from(clamped).at(-1), emoji, 'последний кодпоинт — целая суррогатная пара');
+
+  // Граница обрезки приходится на середину пары: целая пара сохраняется, следующий кодпоинт теряется.
+  const middle = 'a'.repeat(MAX_TEXT_LENGTH - 1) + emoji + 'z';
+  assert.equal(clampText(middle), 'a'.repeat(MAX_TEXT_LENGTH - 1) + emoji);
+
+  // Текст короче лимита по кодпоинтам, но длиннее по единицам UTF-16 — обрезки нет.
+  const mixed = 'a'.repeat(MAX_TEXT_LENGTH - 22) + emoji.repeat(22);
+  assert.ok(mixed.length > MAX_TEXT_LENGTH, 'по единицам UTF-16 текст длиннее лимита');
+  assert.equal(clampText(mixed), mixed);
 });
