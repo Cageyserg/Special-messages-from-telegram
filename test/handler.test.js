@@ -1,12 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createMessageHandler, ERROR_NOT_TEXT, ERROR_MODERATION_FAILED, NOTICE_RECEIVED, NOTICE_TRUNCATED } from '../src/handler.js';
+import {
+  createMessageHandler,
+  ERROR_NOT_TEXT,
+  ERROR_MODERATION_FAILED,
+  NOTICE_RECEIVED,
+  NOTICE_TRUNCATED,
+  START_GREETING,
+  formatNewUserNotice,
+} from '../src/handler.js';
 import { MAX_TEXT_LENGTH } from '../src/format.js';
 
 function mockDeps({ submitBehavior = null, submitResult = true } = {}) {
   const submissions = [];
   const replies = [];
+  const newUsers = [];
   const log = [];
 
   const moderation = {
@@ -18,9 +27,14 @@ function mockDeps({ submitBehavior = null, submitResult = true } = {}) {
   };
 
   return {
-    handle: createMessageHandler({ moderation, log: (msg) => log.push(msg) }),
+    handle: createMessageHandler({
+      moderation,
+      notifyNewUser: (payload) => newUsers.push(payload),
+      log: (msg) => log.push(msg),
+    }),
     submissions,
     replies,
+    newUsers,
     reply: async (text) => replies.push(text),
     log,
   };
@@ -97,4 +111,55 @@ test('submit вернул false (модератор недоступен) — к
   await deps.handle({ ...PRIVATE, text: 'текст', senderId: '1', username: undefined, reply: deps.reply });
 
   assert.deepEqual(deps.replies, [ERROR_MODERATION_FAILED]);
+});
+
+// /start (t28, требование пользователя m01378): приветствие отправителю,
+// уведомление о новом пользователе модератору и зеркалу, на модерацию — ничего.
+test('/start не уходит на модерацию: приветствие + уведомление о новом пользователе', async () => {
+  const deps = mockDeps();
+
+  await deps.handle({
+    ...PRIVATE,
+    text: '/start',
+    senderId: '123456789',
+    username: 'fan',
+    firstName: 'Иван',
+    reply: deps.reply,
+  });
+
+  assert.deepEqual(deps.replies, [START_GREETING]);
+  assert.equal(deps.submissions.length, 0);
+  assert.deepEqual(deps.newUsers, [{ senderId: '123456789', username: 'fan', firstName: 'Иван' }]);
+});
+
+test('/start с упоминанием бота и в верхнем регистре обрабатывается так же', async () => {
+  for (const text of ['/start@VeryAnonimAlice_bot', '/START', ' /start ']) {
+    const deps = mockDeps();
+    await deps.handle({ ...PRIVATE, text, senderId: '1', username: undefined, firstName: undefined, reply: deps.reply });
+
+    assert.deepEqual(deps.replies, [START_GREETING], `текст: ${text}`);
+    assert.equal(deps.submissions.length, 0);
+    assert.equal(deps.newUsers.length, 1);
+  }
+});
+
+test('formatNewUserNotice: id, юзернейм и имя; без юзернейма — «нет»', () => {
+  const full = formatNewUserNotice({ senderId: '42', username: 'fan', firstName: 'Иван' });
+  assert.match(full, /Новый пользователь/);
+  assert.match(full, /ID: <code>42<\/code>/);
+  assert.match(full, /Юзернейм: @fan/);
+  assert.match(full, /Имя: Иван/);
+
+  const anon = formatNewUserNotice({ senderId: '42', username: undefined, firstName: undefined });
+  assert.match(anon, /Юзернейм: нет/);
+  assert.match(anon, /Имя: нет/);
+});
+
+test('/start из группы игнорируется — фильтр личек не изменился', async () => {
+  const deps = mockDeps();
+  await deps.handle({ chatType: 'group', text: '/start', senderId: '1', reply: deps.reply });
+
+  assert.deepEqual(deps.replies, []);
+  assert.equal(deps.submissions.length, 0);
+  assert.equal(deps.newUsers.length, 0);
 });

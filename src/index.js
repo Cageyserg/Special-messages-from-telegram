@@ -2,7 +2,7 @@ import { Bot, GrammyError, HttpError } from 'grammy';
 
 import { loadDotEnv, requiredEnv } from './env.js';
 import { startKeepAliveServer, closeKeepAliveServer } from './http.js';
-import { createMessageHandler } from './handler.js';
+import { createMessageHandler, formatNewUserNotice } from './handler.js';
 import { resolveChannelName } from './channel.js';
 import { createModerationFlow, resolveModerationIds } from './moderation.js';
 
@@ -43,7 +43,21 @@ async function main() {
     editMessage,
   });
 
-  const handle = createMessageHandler({ moderation });
+  const handle = createMessageHandler({
+    moderation,
+    // /start: уведомление о новом пользователе уходит модератору и зеркалу (m01378).
+    // Сбой уведомления не блокирует приветствие отправителю.
+    notifyNewUser: async ({ senderId, username, firstName }) => {
+      const notice = formatNewUserNotice({ senderId, username, firstName });
+      for (const chatId of [approverId, mirrorId]) {
+        try {
+          await send(chatId, notice, { parse_mode: 'HTML' });
+        } catch (err) {
+          console.error(`Не удалось отправить уведомление о новом пользователе на ${chatId}: ${err?.message ?? err}`);
+        }
+      }
+    },
+  });
 
   // Только личные сообщения (t1#4): групповые и канальные апдейты игнорируются.
   // channel_post (публикации канала, который бот админит) не обрабатывается —
@@ -54,7 +68,8 @@ async function main() {
       text: ctx.message?.text,
       senderId: ctx.from?.id,
       username: ctx.from?.username,
-      reply: (text) => ctx.reply(text),
+      firstName: ctx.from?.first_name,
+      reply: (text) => ctx.reply(text, { parse_mode: 'HTML' }),
     }),
   );
 

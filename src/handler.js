@@ -1,8 +1,23 @@
 // Обработка входящих личных сообщений (t20): сообщение уходит на модерацию
 // (копия модератору с кнопками ✅/❌ + немедленная копия зеркалу). Напрямую в
 // канал ничего не отправляется — публикация выполняется в moderation.js после ✅.
+// Команда /start перехватывается до модерации (t28): отправителю приходит
+// приветствие, модератору и зеркалу — уведомление о новом пользователе.
 
 import { MAX_TEXT_LENGTH, clampText } from './format.js';
+
+// Приветствие для /start (требование пользователя m01378, одобрено). HTML-разметка.
+export const START_GREETING =
+  '👋 <b>Привет! Это бот для отправки анонимных сообщений.</b>\n\n' +
+  'Просто напиши то, что хочешь, — твоё имя останется втайне. ✉️\n\n' +
+  'Сообщение попадёт в канал только после проверки модератором.';
+
+// Уведомление о новом пользователе для модератора и зеркала (m01378).
+export function formatNewUserNotice({ senderId, username, firstName }) {
+  const handle = username ? `@${username}` : 'нет';
+  const name = firstName ? firstName : 'нет';
+  return `🆕 <b>Новый пользователь</b>\n\nID: <code>${senderId}</code>\nЮзернейм: ${handle}\nИмя: ${name}`;
+}
 
 export const ERROR_NOT_TEXT = 'Отправьте текстовое сообщение.';
 export const ERROR_MODERATION_FAILED = 'Сообщение не принято: не удалось отправить его на проверку. Попробуйте позже.';
@@ -18,9 +33,11 @@ export const NOTICE_TRUNCATED = `Текст был обрезан до лими�
 
 // Зависимости инжектируются, чтобы логику можно было тестировать без Telegram.
 // moderation — объект с submit({ text, senderId, username }) (см. src/moderation.js),
-// reply(text) — ответ отправителю, chatType — тип чата апдейта (ctx.chat.type).
-export function createMessageHandler({ moderation, log = console.error }) {
-  return async function handle({ chatType, text, senderId, username, reply = () => {} }) {
+// notifyNewUser({ senderId, username, firstName }) — уведомление о /start
+// (модератору и зеркалу), reply(text) — ответ отправителю, chatType — тип чата
+// апдейта (ctx.chat.type).
+export function createMessageHandler({ moderation, notifyNewUser = () => {}, log = console.error }) {
+  return async function handle({ chatType, text, senderId, username, firstName, reply = () => {} }) {
     // Анонимные сообщения принимаются только в личке (t1#4): групповые и канальные
     // сообщения игнорируются полностью, ответа отправителю не будет. Модерация и
     // зеркало тоже получают только личные сообщения — фильтр не изменился.
@@ -29,6 +46,14 @@ export function createMessageHandler({ moderation, log = console.error }) {
     const plain = String(text ?? '').trim();
     if (!plain) {
       await reply(ERROR_NOT_TEXT);
+      return null;
+    }
+
+    // /start (в том числе с упоминанием бота) — не сообщение на модерацию:
+    // приветствие отправителю + уведомление модератору и зеркалу (m01378).
+    if (/^\/start(?:@\w+)?$/i.test(plain)) {
+      await reply(START_GREETING);
+      await notifyNewUser({ senderId, username, firstName });
       return null;
     }
 
