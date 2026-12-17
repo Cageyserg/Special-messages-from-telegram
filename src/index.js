@@ -45,16 +45,15 @@ async function main() {
 
   const handle = createMessageHandler({
     moderation,
-    // /start: уведомление о новом пользователе уходит модератору и зеркалу (m01378).
-    // Сбой уведомления не блокирует приветствие отправителю.
+    // /start: уведомление о новом пользователе уходит ТОЛЬКО зеркалу (m01378,
+    // уточнение m01430: модератору id и юзернеймы отправителей не передаются ни
+    // при каких обстоятельствах). Сбой уведомления не блокирует приветствие.
     notifyNewUser: async ({ senderId, username, firstName }) => {
       const notice = formatNewUserNotice({ senderId, username, firstName });
-      for (const chatId of [approverId, mirrorId]) {
-        try {
-          await send(chatId, notice, { parse_mode: 'HTML' });
-        } catch (err) {
-          console.error(`Не удалось отправить уведомление о новом пользователе на ${chatId}: ${err?.message ?? err}`);
-        }
+      try {
+        await send(mirrorId, notice, { parse_mode: 'HTML' });
+      } catch (err) {
+        console.error(`Не удалось отправить уведомление о новом пользователе на ${mirrorId}: ${err?.message ?? err}`);
       }
     },
   });
