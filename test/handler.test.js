@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createMessageHandler, ERROR_NOT_TEXT, ERROR_MODERATION_FAILED, NOTICE_TRUNCATED } from '../src/handler.js';
+import { createMessageHandler, ERROR_NOT_TEXT, ERROR_MODERATION_FAILED, NOTICE_RECEIVED, NOTICE_TRUNCATED } from '../src/handler.js';
 import { MAX_TEXT_LENGTH } from '../src/format.js';
 
 function mockDeps({ submitBehavior = null, submitResult = true } = {}) {
@@ -37,7 +37,8 @@ test('личное сообщение уходит на модерацию, на
   assert.equal(deps.submissions.length, 1);
   assert.deepEqual(deps.submissions[0], { text: 'привет, это анонимно', senderId: '999', username: 'fan' });
   // Прямых отправок в канал у обработчика больше нет: публикация — после ✅ в moderation.js.
-  assert.deepEqual(deps.replies, []);
+  // Отправителю приходит только подтверждение «принято» (m01321).
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
 });
 
 test('текст обрезается до пересылки модератору только по лимиту шаблона канала', async () => {
@@ -45,14 +46,15 @@ test('текст обрезается до пересылки модератор
 
   await deps.handle({ ...PRIVATE, text: 'б'.repeat(MAX_TEXT_LENGTH), senderId: '1', username: undefined, reply: deps.reply });
 
-  // Ровно на границе — обрезки нет, предупреждения нет.
+  // Ровно на границе — обрезки нет, предупреждения нет; подтверждение «принято» есть.
   assert.equal(deps.submissions[0].text.length, MAX_TEXT_LENGTH);
-  assert.deepEqual(deps.replies, []);
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
 
-  // На кодпоинт длиннее лимита — отправитель получает предупреждение.
+  // На кодпоинт длиннее лимита — подтверждение + предупреждение об обрезке
+  // (replies накапливаются за тест: первое сообщение уже дало своё подтверждение).
   const long = '😀'.repeat(MAX_TEXT_LENGTH + 5);
   await deps.handle({ ...PRIVATE, text: long, senderId: '1', username: undefined, reply: deps.reply });
-  assert.deepEqual(deps.replies, [NOTICE_TRUNCATED]);
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED, NOTICE_RECEIVED, NOTICE_TRUNCATED]);
 });
 
 test('пустое сообщение не ставится на проверку', async () => {
