@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   APPROVAL_BODY_LIMIT,
+  APPROVAL_CAPTION_LIMIT,
   APPROVAL_HEADER,
   APPROVE_PREFIX,
   APPROVER_ID_DEFAULT,
@@ -14,12 +15,14 @@ import {
   REJECT_PREFIX,
   buildApprovalKeyboard,
   createModerationFlow,
+  formatMirrorCaption,
   formatMirrorMessage,
   mirrorFooter,
   parseCallbackData,
   resolveModerationIds,
 } from '../src/moderation.js';
 import { BOT_API_MAX_MESSAGE_LENGTH, MAX_TEXT_LENGTH, escapeHtml, formatForwardedMessage } from '../src/format.js';
+import { CAPTION_LIMIT } from '../src/media.js';
 
 function decodeHtml(html) {
   return html
@@ -31,7 +34,9 @@ function decodeHtml(html) {
 
 function mockDeps({ sendErrorChatIds = new Set(), editError = null } = {}) {
   const sent = [];
+  const mediaSent = [];
   const edits = [];
+  const captionEdits = [];
   const log = [];
 
   const send = async (chatId, text, options) => {
@@ -40,9 +45,21 @@ function mockDeps({ sendErrorChatIds = new Set(), editError = null } = {}) {
     return { message_id: sent.length };
   };
 
+  const sendMedia = async (chatId, kind, fileId, options) => {
+    if (sendErrorChatIds.has(String(chatId))) throw new Error('403: Forbidden');
+    mediaSent.push({ chatId: String(chatId), kind, fileId, options });
+    return { message_id: sent.length + mediaSent.length };
+  };
+
   const editMessage = async (chatId, messageId, text) => {
     if (editError) throw editError;
     edits.push({ chatId: String(chatId), messageId, text });
+    return {};
+  };
+
+  const editCaption = async (chatId, messageId, caption) => {
+    if (editError) throw editError;
+    captionEdits.push({ chatId: String(chatId), messageId, caption });
     return {};
   };
 
@@ -51,11 +68,13 @@ function mockDeps({ sendErrorChatIds = new Set(), editError = null } = {}) {
     approverId: APPROVER_ID_DEFAULT,
     mirrorId: MIRROR_ID_DEFAULT,
     send,
+    sendMedia,
     editMessage,
+    editCaption,
     log: (msg) => log.push(msg),
   });
 
-  return { flow, sent, edits, log, reply: () => {} };
+  return { flow, sent, mediaSent, edits, captionEdits, log, reply: () => {} };
 }
 
 // --- 1. resolveModerationIds: значения по умолчанию и проверка env ---
@@ -400,4 +419,125 @@ test('несуществующий ключ — ответ «кнопка уст
 
   assert.deepEqual(result, { handled: true, stale: true });
   assert.deepEqual(answers, [CALLBACK_STALE]);
+});
+
+// --- 8. Медиа (m01449): фото/видео/стикеры проходят через ту же модерацию ---
+
+const PHOTO = { kind: 'photo', fileId: 'AgACAgQ_photo_123' };
+const STICKER = { kind: 'sticker', fileId: 'CAACAgI_sticker_456' };
+
+test('formatMirrorCaption: подпись + подвал в бюджете 1024', () => {
+  const caption = formatMirrorCaption({ caption: 'моё фото', senderId: '42', username: 'fan' });
+  assert.equal(caption, `моё фото\nОтправитель: 42 (@fan)`);
+  assert.ok(Array.from(caption).length <= CAPTION_LIMIT);
+
+  // Длинная подпись режется до подвала: сумма не превышает 1024.
+  const long = formatMirrorCaption({ caption: 'я'.repeat(5000), senderId: '42', username: 'fan' });
+  assert.ok(Array.from(long).length <= CAPTION_LIMIT);
+  assert.ok(long.endsWith(mirrorFooter('42', 'fan')));
+});
+
+test('submit с медиа: зеркало и модератор получают медиа с подписью, канал — ничего', async () => {
+  const deps = mockDeps();
+
+  const queued = await deps.flow.submit({ text: 'подпись к фото', senderId: '999', username: 'fan', media: PHOTO });
+
+  assert.equal(queued, true);
+  assert.equal(deps.sent.length, 0, 'текстовых отправок нет');
+
+  const mirror = deps.mediaSent.find((s) => s.chatId === MIRROR_ID_DEFAULT);
+  assert.equal(mirror.kind, 'photo');
+  assert.equal(mirror.fileId, PHOTO.fileId);
+  assert.equal(mirror.options.caption, `подпись к фото\nОтправитель: 999 (@fan)`);
+  assert.equal(mirror.options.reply_markup, undefined, 'зеркало без кнопок');
+
+  const approver = deps.mediaSent.find((s) => s.chatId === APPROVER_ID_DEFAULT);
+  assert.equal(approver.kind, 'photo');
+  assert.equal(approver.options.caption, `${APPROVAL_HEADER}\n\nподпись к фото`);
+  const keyboard = approver.options.reply_markup;
+  const [approve, reject] = keyboard.inline_keyboard[0];
+  assert.equal(approve.text, '✅');
+  assert.equal(reject.text, '❌');
+
+  assert.equal(deps.mediaSent.some((s) => s.chatId === '@my_channel'), false);
+});
+
+test('submit со стикером без подписи работает', async () => {
+  const deps = mockDeps();
+
+  const queued = await deps.flow.submit({ text: '', senderId: '1', username: undefined, media: STICKER });
+
+  assert.equal(queued, true);
+  const approver = deps.mediaSent.find((s) => s.chatId === APPROVER_ID_DEFAULT);
+  assert.equal(approver.kind, 'sticker');
+  // Карточка со стикером: заголовок + пустая подпись.
+  assert.equal(approver.options.caption, `${APPROVAL_HEADER}\n\n`);
+});
+
+test('✅ с медиа: медиа уходит в канал с подписью пользователя, карточка правится через editCaption', async () => {
+  const deps = mockDeps();
+
+  await deps.flow.submit({ text: 'видео с подписью', senderId: '999', username: 'fan', media: PHOTO });
+  const approver = deps.mediaSent.find((s) => s.chatId === APPROVER_ID_DEFAULT);
+  const [approveBtn] = approver.options.reply_markup.inline_keyboard[0];
+  const key = approveBtn.callback_data.slice(APPROVE_PREFIX.length);
+
+  const result = await deps.flow.handleCallback({
+    fromId: Number(APPROVER_ID_DEFAULT),
+    data: `${APPROVE_PREFIX}${key}`,
+  });
+
+  assert.equal(result.action, 'approve');
+  assert.deepEqual(result.media, PHOTO);
+  assert.equal(result.caption, 'видео с подписью');
+
+  const toChannel = deps.mediaSent.find((s) => s.chatId === '@my_channel');
+  assert.ok(toChannel, 'медиа ушло в канал');
+  assert.equal(toChannel.kind, 'photo');
+  assert.equal(toChannel.options.caption, 'видео с подписью');
+
+  // Вердикт дописан в подпись карточки через editCaption (не editMessage).
+  assert.equal(deps.captionEdits.length, 1);
+  assert.equal(deps.captionEdits[0].caption, `${approver.options.caption}${DECISION_APPROVED}`);
+  assert.equal(deps.edits.length, 0);
+});
+
+test('❌ с медиа: канал не получает ничего, вердикт в подпись карточки', async () => {
+  const deps = mockDeps();
+
+  await deps.flow.submit({ text: 'фото', senderId: '1', username: undefined, media: PHOTO });
+  const approver = deps.mediaSent.find((s) => s.chatId === APPROVER_ID_DEFAULT);
+  const [, rejectBtn] = approver.options.reply_markup.inline_keyboard[0];
+  const key = rejectBtn.callback_data.slice(REJECT_PREFIX.length);
+
+  const result = await deps.flow.handleCallback({
+    fromId: Number(APPROVER_ID_DEFAULT),
+    data: `${REJECT_PREFIX}${key}`,
+  });
+
+  assert.deepEqual(result, { handled: true, action: 'reject' });
+  assert.equal(deps.mediaSent.some((s) => s.chatId === '@my_channel'), false);
+  assert.equal(deps.captionEdits.length, 1);
+  assert.equal(deps.captionEdits[0].caption, `${approver.options.caption}${DECISION_REJECTED}`);
+});
+
+test('медиа-карточка: подпись из "&" режется по экранированной длине — карточка+вердикт ≤ 1024', async () => {
+  const deps = mockDeps();
+
+  await deps.flow.submit({ text: '&'.repeat(APPROVAL_CAPTION_LIMIT + 100), senderId: '1', username: undefined, media: PHOTO });
+
+  const approver = deps.mediaSent.find((s) => s.chatId === APPROVER_ID_DEFAULT);
+  const body = approver.options.caption.slice(APPROVAL_HEADER.length + 2);
+  assert.ok(decodeHtml(body).length <= APPROVAL_CAPTION_LIMIT);
+  const decoded = decodeHtml(approver.options.caption) + DECISION_APPROVED;
+  assert.ok(Array.from(decoded).length <= CAPTION_LIMIT);
+});
+
+test('submit с медиа: недоступный модератор — submit возвращает false', async () => {
+  const deps = mockDeps({ sendErrorChatIds: new Set([APPROVER_ID_DEFAULT]) });
+
+  const queued = await deps.flow.submit({ text: 'фото', senderId: '1', username: undefined, media: PHOTO });
+
+  assert.equal(queued, false);
+  assert.equal(deps.mediaSent.some((s) => s.chatId === '@my_channel'), false);
 });

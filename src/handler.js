@@ -38,14 +38,16 @@ export const NOTICE_TRUNCATED = `Текст был обрезан до лими�
 // (модератору и зеркалу), reply(text) — ответ отправителю, chatType — тип чата
 // апдейта (ctx.chat.type).
 export function createMessageHandler({ moderation, notifyNewUser = () => {}, log = console.error }) {
-  return async function handle({ chatType, text, senderId, username, firstName, reply = () => {} }) {
+  return async function handle({ chatType, text, senderId, username, firstName, media = null, reply = () => {} }) {
     // Анонимные сообщения принимаются только в личке (t1#4): групповые и канальные
     // сообщения игнорируются полностью, ответа отправителю не будет. Модерация и
     // зеркало тоже получают только личные сообщения — фильтр не изменился.
     if (chatType !== 'private') return null;
 
     const plain = String(text ?? '').trim();
-    if (!plain) {
+    // Медиа (фото/видео/стикер и т.п., m01449) принимается и без текста: подпись
+    // необязательна. Пустой текст без медиа — ошибка.
+    if (!plain && !media) {
       await reply(ERROR_NOT_TEXT);
       return null;
     }
@@ -60,7 +62,7 @@ export function createMessageHandler({ moderation, notifyNewUser = () => {}, log
 
     let queued = false;
     try {
-      queued = await moderation.submit({ text: plain, senderId, username });
+      queued = await moderation.submit({ text: plain, senderId, username, media });
     } catch (err) {
       log(`Не удалось поставить сообщение на проверку: ${err?.message ?? err}`);
     }
@@ -73,11 +75,9 @@ export function createMessageHandler({ moderation, notifyNewUser = () => {}, log
     // Подтверждение «принято, пойдёт в канал после модерации» — сразу (m01321).
     await reply(NOTICE_RECEIVED);
 
-    // Предупреждение об обрезке — сразу после постановки на проверку и независимо
-    // от решения модератора (t1#5 сохранено). Порог — лимит шаблона канала: текст
-    // короче него в канале не режется; зеркало и карточка модерации режут строго
-    // по своему бюджету (см. formatMirrorMessage / APPROVAL_BODY_LIMIT).
-    if (clampText(plain, MAX_TEXT_LENGTH) !== plain) await reply(NOTICE_TRUNCATED);
+    // Предупреждение об обрезке — только для текста: у медиа подпись режется по
+    // своему бюджету 1024 (см. src/media.js), отдельное предупреждение не нужно.
+    if (!media && clampText(plain, MAX_TEXT_LENGTH) !== plain) await reply(NOTICE_TRUNCATED);
 
     return null;
   };

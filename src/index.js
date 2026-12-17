@@ -3,6 +3,7 @@ import { Bot, GrammyError, HttpError } from 'grammy';
 import { loadDotEnv, requiredEnv } from './env.js';
 import { startKeepAliveServer, closeKeepAliveServer } from './http.js';
 import { createMessageHandler, formatNewUserNotice } from './handler.js';
+import { extractMedia } from './media.js';
 import { resolveChannelName } from './channel.js';
 import { createModerationFlow, resolveModerationIds } from './moderation.js';
 
@@ -34,13 +35,35 @@ async function main() {
   // решения кнопки должны стать инертными, а текст вердикта — обычным. При
   // переданном parse_mode Telegram сохранил бы HTML-разбор исходной карточки.
   const editMessage = (chatId, messageId, text) => bot.api.editMessageText(chatId, messageId, text);
+  // Правка подписи медиа-карточки (вердикт модератора дописывается в подпись).
+  const editCaption = (chatId, messageId, caption) => bot.api.editMessageCaption(chatId, messageId, { caption });
+
+  // Отправка медиа по типу (m01449). Подпись в Bot API поддерживают фото, видео,
+  // анимация и аудио; у стикеров, голосовых, документов и видео-кружжек подписи
+  // нет — caption отбрасывается, чтобы не слать лишний параметр.
+  const sendMedia = (chatId, kind, fileId, options = {}) => {
+    const { caption, ...rest } = options;
+    switch (kind) {
+      case 'photo': return bot.api.sendPhoto(chatId, fileId, { caption, ...rest });
+      case 'video': return bot.api.sendVideo(chatId, fileId, { caption, ...rest });
+      case 'animation': return bot.api.sendAnimation(chatId, fileId, { caption, ...rest });
+      case 'audio': return bot.api.sendAudio(chatId, fileId, { caption, ...rest });
+      case 'voice': return bot.api.sendVoice(chatId, fileId, rest);
+      case 'document': return bot.api.sendDocument(chatId, fileId, rest);
+      case 'video_note': return bot.api.sendVideoNote(chatId, fileId, rest);
+      case 'sticker': return bot.api.sendSticker(chatId, fileId, rest);
+      default: throw new Error(`Неизвестный тип медиа: ${kind}`);
+    }
+  };
 
   const moderation = createModerationFlow({
     channel,
     approverId,
     mirrorId,
     send,
+    sendMedia,
     editMessage,
+    editCaption,
   });
 
   const handle = createMessageHandler({
@@ -60,14 +83,16 @@ async function main() {
 
   // Только личные сообщения (t1#4): групповые и канальные апдейты игнорируются.
   // channel_post (публикации канала, который бот админит) не обрабатывается —
-  // бот начал бы пересылать сам себе.
+  // бот начал бы пересылать сам себе. Медиа (фото/видео/стикеры и т.п., m01449)
+  // извлекаются и проходят через тот же поток модерации, что и текст.
   bot.on('message', (ctx) =>
     handle({
       chatType: ctx.chat?.type,
-      text: ctx.message?.text,
+      text: ctx.message?.text ?? ctx.message?.caption,
       senderId: ctx.from?.id,
       username: ctx.from?.username,
       firstName: ctx.from?.first_name,
+      media: extractMedia(ctx.message),
       reply: (text) => ctx.reply(text, { parse_mode: 'HTML' }),
     }),
   );

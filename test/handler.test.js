@@ -49,7 +49,7 @@ test('личное сообщение уходит на модерацию, на
   await deps.handle({ ...PRIVATE, text: 'привет, это анонимно', senderId: '999', username: 'fan', reply: deps.reply });
 
   assert.equal(deps.submissions.length, 1);
-  assert.deepEqual(deps.submissions[0], { text: 'привет, это анонимно', senderId: '999', username: 'fan' });
+  assert.deepEqual(deps.submissions[0], { text: 'привет, это анонимно', senderId: '999', username: 'fan', media: null });
   // Прямых отправок в канал у обработчика больше нет: публикация — после ✅ в moderation.js.
   // Отправителю приходит только подтверждение «принято» (m01321).
   assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
@@ -162,4 +162,58 @@ test('/start из группы игнорируется — фильтр лич�
   assert.deepEqual(deps.replies, []);
   assert.equal(deps.submissions.length, 0);
   assert.equal(deps.newUsers.length, 0);
+});
+
+// Медиа (m01449): фото/видео/стикеры проходят через ту же модерацию.
+const PHOTO = { kind: 'photo', fileId: 'file_123' };
+const STICKER = { kind: 'sticker', fileId: 'sticker_456' };
+
+test('медиа с подписью уходит на модерацию вместе с подписью', async () => {
+  const deps = mockDeps();
+
+  await deps.handle({
+    ...PRIVATE,
+    text: 'подпись к фото',
+    senderId: '999',
+    username: 'fan',
+    media: PHOTO,
+    reply: deps.reply,
+  });
+
+  assert.equal(deps.submissions.length, 1);
+  assert.deepEqual(deps.submissions[0], { text: 'подпись к фото', senderId: '999', username: 'fan', media: PHOTO });
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
+});
+
+test('медиа без текста (стикер) принимается — ошибка «не текст» не выдаётся', async () => {
+  const deps = mockDeps();
+
+  await deps.handle({ ...PRIVATE, text: undefined, senderId: '1', username: undefined, media: STICKER, reply: deps.reply });
+
+  assert.equal(deps.submissions.length, 1);
+  assert.deepEqual(deps.submissions[0], { text: '', senderId: '1', username: undefined, media: STICKER });
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
+});
+
+test('для медиа предупреждение об обрезке текста не отправляется', async () => {
+  const deps = mockDeps();
+
+  await deps.handle({
+    ...PRIVATE,
+    text: 'ы'.repeat(MAX_TEXT_LENGTH + 500),
+    senderId: '1',
+    username: undefined,
+    media: PHOTO,
+    reply: deps.reply,
+  });
+
+  assert.deepEqual(deps.replies, [NOTICE_RECEIVED]);
+});
+
+test('медиа из группы игнорируется — фильтр личок не изменился', async () => {
+  const deps = mockDeps();
+  await deps.handle({ chatType: 'group', text: 'фото в группе', senderId: '1', media: PHOTO, reply: deps.reply });
+
+  assert.deepEqual(deps.replies, []);
+  assert.equal(deps.submissions.length, 0);
 });
