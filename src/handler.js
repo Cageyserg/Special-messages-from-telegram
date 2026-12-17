@@ -1,19 +1,25 @@
-import { clampText, formatForwardedMessage } from './format.js';
+// Обработка входящих личных сообщений (t20): сообщение уходит на модерацию
+// (копия модератору с кнопками ✅/❌ + немедленная копия зеркалу). Напрямую в
+// канал ничего не отправляется — публикация выполняется в moderation.js после ✅.
 
-// Ответы отправителю: короткие, на русском, без деталей канала.
+import { MAX_TEXT_LENGTH, clampText } from './format.js';
+
 export const ERROR_NOT_TEXT = 'Отправьте текстовое сообщение.';
-export const ERROR_SEND_FAILED = 'Сообщение не отправлено: бот не админ канала или канал недоступен.';
-// Отдельное сообщение, когда текст пользователя был обрезан (t1#5). Формат самого
-// пересылаемого сообщения при этом не меняется.
-export const NOTICE_TRUNCATED = 'Текст был обрезан до лимита Telegram (4096 символов).';
+export const ERROR_MODERATION_FAILED = 'Сообщение не принято: не удалось отправить его на проверку. Попробуйте позже.';
+// Отдельное сообщение, когда текст пользователя был обрезан (t1#5). Отправляется
+// сразу после постановки на проверку: модерация может пройти позже, и ответ
+// отправителю в момент публикации уже не дать. Число берётся из MAX_TEXT_LENGTH
+// (порог публикации), чтобы текст не расходился с фактическим лимитом.
+export const NOTICE_TRUNCATED = `Текст был обрезан до лимита Telegram (${MAX_TEXT_LENGTH} символов).`;
 
 // Зависимости инжектируются, чтобы логику можно было тестировать без Telegram.
-// channel — имя канала из CHANNEL_USERNAME (уже нормализованное), send(chatId, text, options)
-// — отправка, reply(text) — ответ отправителю, chatType — тип чата апдейта (ctx.chat.type).
-export function createMessageHandler({ channel, send, log = console.error }) {
-  return async function handle({ chatType, text, reply = () => {} }) {
+// moderation — объект с submit({ text, senderId, username }) (см. src/moderation.js),
+// reply(text) — ответ отправителю, chatType — тип чата апдейта (ctx.chat.type).
+export function createMessageHandler({ moderation, log = console.error }) {
+  return async function handle({ chatType, text, senderId, username, reply = () => {} }) {
     // Анонимные сообщения принимаются только в личке (t1#4): групповые и канальные
-    // сообщения игнорируются полностью, ответа отправителю не будет.
+    // сообщения игнорируются полностью, ответа отправителю не будет. Модерация и
+    // зеркало тоже получают только личные сообщения — фильтр не изменился.
     if (chatType !== 'private') return null;
 
     const plain = String(text ?? '').trim();
@@ -22,21 +28,24 @@ export function createMessageHandler({ channel, send, log = console.error }) {
       return null;
     }
 
-    // Лимитом владеет format.js (r2): здесь обрезка нужна только чтобы знать, была ли она,
-    // и предупредить отправителя (t1#5).
-    const truncated = clampText(plain) !== plain;
-
-    const message = formatForwardedMessage(plain);
+    let queued = false;
     try {
-      await send(`@${channel}`, message, { parse_mode: 'HTML' });
+      queued = await moderation.submit({ text: plain, senderId, username });
     } catch (err) {
-      log(`Не удалось отправить в канал @${channel}: ${err?.message ?? err}`);
-      await reply(ERROR_SEND_FAILED);
+      log(`Не удалось поставить сообщение на проверку: ${err?.message ?? err}`);
+    }
+
+    if (!queued) {
+      await reply(ERROR_MODERATION_FAILED);
       return null;
     }
 
-    if (truncated) await reply(NOTICE_TRUNCATED);
+    // Предупреждение об обрезке — сразу после постановки на проверку и независимо
+    // от решения модератора (t1#5 сохранено). Порог — лимит шаблона канала: текст
+    // короче него в канале не режется; зеркало и карточка модерации режут строго
+    // по своему бюджету (см. formatMirrorMessage / APPROVAL_BODY_LIMIT).
+    if (clampText(plain, MAX_TEXT_LENGTH) !== plain) await reply(NOTICE_TRUNCATED);
 
-    return message;
+    return null;
   };
 }

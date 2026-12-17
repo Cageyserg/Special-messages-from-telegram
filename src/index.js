@@ -4,6 +4,7 @@ import { loadDotEnv, requiredEnv } from './env.js';
 import { startKeepAliveServer, closeKeepAliveServer } from './http.js';
 import { createMessageHandler } from './handler.js';
 import { resolveChannelName } from './channel.js';
+import { createModerationFlow, resolveModerationIds } from './moderation.js';
 
 loadDotEnv();
 
@@ -15,6 +16,11 @@ async function main() {
   if (!channel) {
     throw new Error('Переменная окружения CHANNEL_USERNAME не задана или имя канала некорректно (см. .env.example).');
   }
+  const moderationIds = resolveModerationIds();
+  if (!moderationIds) {
+    throw new Error('APPROVER_ID или MIRROR_ID некорректны: ожидается положительное целое Telegram id (см. .env.example).');
+  }
+  const { approverId, mirrorId } = moderationIds;
   const port = Number(process.env.PORT) || 3000;
 
   // HTTP keep-alive поднимается до старта опроса: UptimeRobot получает 200, пока бот
@@ -23,19 +29,41 @@ async function main() {
 
   const bot = new Bot(token);
 
-  const handle = createMessageHandler({
+  const send = (chatId, text, options) => bot.api.sendMessage(chatId, text, options);
+  // Правка карточки модератора намеренно без parse_mode/reply_markup: после
+  // решения кнопки должны стать инертными, а текст вердикта — обычным. При
+  // переданном parse_mode Telegram сохранил бы HTML-разбор исходной карточки.
+  const editMessage = (chatId, messageId, text) => bot.api.editMessageText(chatId, messageId, text);
+
+  const moderation = createModerationFlow({
     channel,
-    send: (chatId, text, options) => bot.api.sendMessage(chatId, text, options),
+    approverId,
+    mirrorId,
+    send,
+    editMessage,
   });
 
-  // Только обычные сообщения: channel_post (публикации канала, который бот админит)
-  // пересылать нельзя — бот начал бы пересылать сам себе. Обработчик принимает личку (t1#4),
-  // групповые сообщения он игнорирует, поэтому chatType передаётся как тип чата апдейта.
+  const handle = createMessageHandler({ moderation });
+
+  // Только личные сообщения (t1#4): групповые и канальные апдейты игнорируются.
+  // channel_post (публикации канала, который бот админит) не обрабатывается —
+  // бот начал бы пересылать сам себе.
   bot.on('message', (ctx) =>
     handle({
       chatType: ctx.chat?.type,
       text: ctx.message?.text,
+      senderId: ctx.from?.id,
+      username: ctx.from?.username,
       reply: (text) => ctx.reply(text),
+    }),
+  );
+
+  // Кнопки ✅/❌ у карточки модератора (t20).
+  bot.on('callback_query:data', (ctx) =>
+    moderation.handleCallback({
+      fromId: ctx.from?.id,
+      data: ctx.callbackQuery?.data,
+      answer: () => ctx.answerCallbackQuery().catch(() => {}),
     }),
   );
 
@@ -44,7 +72,7 @@ async function main() {
     console.error(`Ошибка обработки апдейта #${err.ctx?.updateId}: ${reason}`);
   });
 
-  console.log(`Канал: @${channel}`);
+  console.log(`Канал: @${channel}; модератор: ${approverId}; зеркало: ${mirrorId}`);
 
   async function shutdown(signal) {
     console.log(`Получен ${signal}, останавливаю бота.`);
